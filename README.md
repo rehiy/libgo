@@ -188,6 +188,10 @@ for _, iface := range detail.NetInterface {
         iface.Name, iface.BytesRecv, iface.BytesSent)
 }
 
+// 非阻塞/可取消的系统信息采集（cpuInterval <= 0 基于上次采样差分计算，不等待 1 秒）
+fastStat, err := psutil.SummaryContext(ctx, false, 0)
+fastDetail, err := psutil.DetailContext(ctx, false, 0)
+
 // 独立查询 CPU 静态信息（ctx 为调用方的 context.Context）
 cpuStat, err := psutil.CPUInfo(ctx)
 if err != nil {
