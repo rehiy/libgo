@@ -1,6 +1,7 @@
 package psutil
 
 import (
+	"context"
 	"runtime"
 	"strings"
 	"time"
@@ -13,42 +14,86 @@ import (
 )
 
 func Summary(withAddr bool) *SummaryStat {
-	hi, _ := host.Info()
-	cl, _ := cpu.Counts(true)
-	cc, _ := cpu.Counts(false)
-	cp, _ := cpu.Percent(time.Second, false)
-	mv, _ := mem.VirtualMemory()
+	stat, _ := SummaryContext(context.Background(), withAddr, time.Second)
+	return stat
+}
+
+// SummaryContext 采集系统概要信息，支持上下文取消与自定义 CPU 采样窗口。
+// cpuInterval <= 0 时基于上一次采样做非阻塞差分计算；cpuInterval > 0 时等待该时长采样。
+func SummaryContext(ctx context.Context, withAddr bool, cpuInterval time.Duration) (*SummaryStat, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	hi, _ := host.InfoWithContext(ctx)
+	cl, _ := cpu.CountsWithContext(ctx, true)
+	cc, _ := cpu.CountsWithContext(ctx, false)
+	cp, _ := cpu.PercentWithContext(ctx, cpuInterval, false)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	mv, _ := mem.VirtualMemoryWithContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	stat := &SummaryStat{
 		CreateAt:     time.Now().Unix(),
-		HostId:       hi.HostID,
-		HostName:     hi.Hostname,
-		Uptime:       hi.Uptime,
-		OS:           hi.OS,
-		Platform:     hi.Platform,
-		KernelArch:   hi.KernelArch,
 		CPUCore:      cc,
 		CPUCoreLogic: cl,
 		CpuPercent:   cp,
-		MemoryTotal:  mv.Total,
-		MemoryUsed:   mv.Used,
+	}
+	if hi != nil {
+		stat.HostId = hi.HostID
+		stat.HostName = hi.Hostname
+		stat.Uptime = hi.Uptime
+		stat.OS = hi.OS
+		stat.Platform = hi.Platform
+		stat.KernelArch = hi.KernelArch
+	}
+	if mv != nil {
+		stat.MemoryTotal = mv.Total
+		stat.MemoryUsed = mv.Used
 	}
 
 	if withAddr {
 		ipv4, ipv6 := PublicAddress(false)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		stat.PublicIPv4 = ipv4
 		stat.PublicIPv6 = ipv6
 	}
 
-	return stat
+	return stat, nil
 }
 
 func Detail(withAddr bool) *DetailStat {
-	ci, cpuErr := cpu.Info()
-	ni, _ := net.IOCounters(true)
-	di, _ := disk.IOCounters()
-	dp, _ := disk.Partitions(false)
-	sw, _ := mem.SwapMemory()
+	stat, _ := DetailContext(context.Background(), withAddr, time.Second)
+	return stat
+}
+
+// DetailContext 采集系统详细信息，支持上下文取消与自定义 CPU 采样窗口。
+// cpuInterval <= 0 时基于上一次采样做非阻塞差分计算；cpuInterval > 0 时等待该时长采样。
+func DetailContext(ctx context.Context, withAddr bool, cpuInterval time.Duration) (*DetailStat, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	ci, cpuErr := cpu.InfoWithContext(ctx)
+	ni, _ := net.IOCountersWithContext(ctx, true)
+	di, _ := disk.IOCountersWithContext(ctx)
+	dp, _ := disk.PartitionsWithContext(ctx, false)
+	sw, _ := mem.SwapMemoryWithContext(ctx)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 
 	// 网络信息
 
@@ -80,7 +125,13 @@ func Detail(withAddr bool) *DetailStat {
 	diskTotal := uint64(0)
 	diskUsed := uint64(0)
 	for _, dpi := range dp {
-		du, _ := disk.Usage(dpi.Mountpoint)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		du, _ := disk.UsageWithContext(ctx, dpi.Mountpoint)
+		if du == nil {
+			continue
+		}
 		if du.Total > 0 || du.Used > 0 {
 			diskPartition = append(diskPartition, DiskPartition{
 				dpi.Device,
@@ -106,10 +157,18 @@ func Detail(withAddr bool) *DetailStat {
 
 	// 汇总信息
 
-	summary := Summary(withAddr)
+	summary, err := SummaryContext(ctx, withAddr, cpuInterval)
+	if err != nil {
+		return nil, err
+	}
 	cpuStat, _ := buildCPUStat(ci, summary.CPUCore, summary.CPUCoreLogic, runtime.GOOS)
 	if cpuErr != nil {
 		cpuStat.Packages = nil
+	}
+	var swapTotal, swapUsed uint64
+	if sw != nil {
+		swapTotal = sw.Total
+		swapUsed = sw.Used
 	}
 	return &DetailStat{
 		SummaryStat:  summary,
@@ -117,6 +176,6 @@ func Detail(withAddr bool) *DetailStat {
 		NetInterface: netInterface, NetBytesRecv: netBytesRecv, NetBytesSent: netBytesSent,
 		DiskPartition: diskPartition, DiskTotal: diskTotal, DiskUsed: diskUsed,
 		DiskReadBytes: diskReadBytes, DiskWriteBytes: diskWriteBytes,
-		SwapTotal: sw.Total, SwapUsed: sw.Used,
-	}
+		SwapTotal: swapTotal, SwapUsed: swapUsed,
+	}, nil
 }
